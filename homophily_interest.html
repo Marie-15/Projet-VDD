@@ -1,0 +1,271 @@
+﻿<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Homophilie par interet (Q2)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+        color: #222;
+      }
+      #status {
+        margin: 8px 0 10px;
+        font-size: 13px;
+        color: #555;
+      }
+      .title {
+        font-size: 22px;
+        font-weight: 700;
+      }
+      .subtitle {
+        font-size: 13px;
+        fill: #555;
+      }
+      .axis-label {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .caption {
+        margin-top: 10px;
+        max-width: 980px;
+        line-height: 1.45;
+        font-size: 14px;
+      }
+      .bar-observed {
+        fill: #4e79a7;
+      }
+      .bar-expected {
+        fill: #9bbbe0;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="470"></svg>
+    <p id="status">Chargement et calcul en cours...</p>
+    <p id="caption" class="caption"></p>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const statusEl = document.getElementById("status");
+      const captionEl = document.getElementById("caption");
+
+      const margin = { top: 100, right: 70, bottom: 80, left: 90 };
+      const innerW = width - margin.left - margin.right;
+      const innerH = height - margin.top - margin.bottom;
+
+      const g = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
+
+      function drawHeader() {
+        svg
+          .append("text")
+          .attr("class", "title")
+          .attr("x", width / 2)
+          .attr("y", 34)
+          .attr("text-anchor", "middle")
+          .text("Homophilie moderee par groupe d'interet");
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 56)
+          .attr("text-anchor", "middle")
+          .text("Part des liens reliant deux individus du meme groupe d'interet");
+      }
+
+      async function computeMetrics() {
+        const participants = await d3.csv("Datasets/Attributes/Participants.csv", d3.autoType);
+
+        const interestById = new Map();
+        const counts = new Map();
+        for (const p of participants) {
+          const id = +p.participantId;
+          const group = String(p.interestGroup);
+          interestById.set(id, group);
+          counts.set(group, (counts.get(group) || 0) + 1);
+        }
+
+        const totalParticipants = participants.length;
+        let expectedSame = 0;
+        for (const c of counts.values()) {
+          const prob = c / totalParticipants;
+          expectedSame += prob * prob;
+        }
+
+        const response = await fetch("Datasets/Journals/SocialNetwork.csv");
+        if (!response.ok || !response.body) {
+          throw new Error("Impossible de charger SocialNetwork.csv");
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        const uniqueEdges = new Set();
+
+        let buffer = "";
+        let headerSkipped = false;
+        let rowsRead = 0;
+
+        const parseLine = (line) => {
+          if (!line) return;
+          if (!headerSkipped) {
+            headerSkipped = true;
+            return;
+          }
+
+          const cols = line.split(",");
+          if (cols.length < 3) return;
+
+          const fromId = +cols[1];
+          const toId = +cols[2];
+          if (Number.isNaN(fromId) || Number.isNaN(toId) || fromId === toId) return;
+
+          uniqueEdges.add(`${fromId}|${toId}`);
+          rowsRead += 1;
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            parseLine(line);
+          }
+
+          if (rowsRead > 0 && rowsRead % 500000 === 0) {
+            statusEl.textContent = `Calcul en cours... ${rowsRead.toLocaleString("fr-FR")} lignes lues, ${uniqueEdges.size.toLocaleString("fr-FR")} liens uniques.`;
+          }
+        }
+
+        if (buffer.length > 0) {
+          parseLine(buffer.replace(/\r$/, ""));
+        }
+
+        let observedSameCount = 0;
+        for (const e of uniqueEdges) {
+          const [aStr, bStr] = e.split("|");
+          const a = +aStr;
+          const b = +bStr;
+          if (interestById.get(a) === interestById.get(b)) {
+            observedSameCount += 1;
+          }
+        }
+
+        const observedSame = uniqueEdges.size === 0 ? 0 : observedSameCount / uniqueEdges.size;
+
+        return {
+          observedSame,
+          expectedSame,
+          uniqueEdgeCount: uniqueEdges.size,
+          rowsRead,
+        };
+      }
+
+      function drawBars(m) {
+        const data = [
+          { label: "Observe", value: m.observedSame, cls: "bar-observed" },
+          { label: "Attendu (aleatoire)", value: m.expectedSame, cls: "bar-expected" },
+        ];
+
+        const x = d3
+          .scaleBand()
+          .domain(data.map((d) => d.label))
+          .range([0, innerW])
+          .padding(0.35);
+
+        const y = d3.scaleLinear().domain([0, 0.2]).range([innerH, 0]);
+
+        g.append("g")
+          .attr("transform", `translate(0,${innerH})`)
+          .call(d3.axisBottom(x));
+
+        g.append("g")
+          .call(
+            d3
+              .axisLeft(y)
+              .tickValues([0, 0.05, 0.10, 0.15, 0.20])
+              .tickFormat((d) => `${(d * 100).toFixed(0)}%`),
+          );
+
+        g.selectAll("rect")
+          .data(data)
+          .join("rect")
+          .attr("class", (d) => d.cls)
+          .attr("x", (d) => x(d.label))
+          .attr("y", (d) => y(d.value))
+          .attr("width", x.bandwidth())
+          .attr("height", (d) => innerH - y(d.value));
+
+        g.selectAll("text.bar-value")
+          .data(data)
+          .join("text")
+          .attr("class", "bar-value")
+          .attr("x", (d) => x(d.label) + x.bandwidth() / 2)
+          .attr("y", (d) => y(d.value) - 8)
+          .attr("text-anchor", "middle")
+          .attr("font-size", 13)
+          .attr("font-weight", 700)
+          .text((d) => `${(100 * d.value).toFixed(1).replace('.', ',')}%`);
+
+        const diff = m.observedSame - m.expectedSame;
+        const ratio = m.expectedSame > 0 ? m.observedSame / m.expectedSame : 0;
+
+        const yObs = y(m.observedSame);
+        const yExp = y(m.expectedSame);
+        const xObs = x("Observe") + x.bandwidth() / 2;
+        const xExp = x("Attendu (aleatoire)") + x.bandwidth() / 2;
+
+        g.append("line")
+          .attr("x1", xObs)
+          .attr("y1", yObs + 6)
+          .attr("x2", xExp)
+          .attr("y2", yExp + 6)
+          .attr("stroke", "#333")
+          .attr("stroke-width", 1.2)
+          .attr("stroke-dasharray", "4,3");
+
+        g.append("text")
+          .attr("x", (xObs + xExp) / 2)
+          .attr("y", Math.min(yObs, yExp) - 18)
+          .attr("text-anchor", "middle")
+          .attr("font-size", 12)
+          .attr("fill", "#333")
+          .text(`ecart: +${(100 * diff).toFixed(1).replace('.', ',')} points`);
+
+        svg
+          .append("text")
+          .attr("class", "axis-label")
+          .attr("x", 26)
+          .attr("y", height / 2)
+          .attr("transform", `rotate(-90,26,${height / 2})`)
+          .attr("text-anchor", "middle")
+          .text("Part des liens intra-groupe d'interet");
+
+        captionEl.textContent = `On observe ${ (100 * m.observedSame).toFixed(1).replace('.', ',') } % de liens entre individus du meme groupe d'interet, contre ${ (100 * m.expectedSame).toFixed(1).replace('.', ',') } % attendus aleatoirement (ecart de +${ (100 * diff).toFixed(1).replace('.', ',') } points, soit x${ ratio.toFixed(2).replace('.', ',') }). Cela indique une homophilie moderee: les activites sociales sont partiellement structurees par les centres d'interet.`;
+      }
+
+      async function main() {
+        drawHeader();
+        try {
+          const metrics = await computeMetrics();
+          drawBars(metrics);
+          statusEl.textContent = `Termine: ${metrics.rowsRead.toLocaleString("fr-FR")} lignes lues, ${metrics.uniqueEdgeCount.toLocaleString("fr-FR")} liens diriges uniques analyses.`;
+        } catch (error) {
+          statusEl.textContent = `Erreur: ${error.message}`;
+        }
+      }
+
+      main();
+    </script>
+  </body>
+</html>

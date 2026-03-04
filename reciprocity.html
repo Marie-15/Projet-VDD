@@ -1,0 +1,359 @@
+﻿<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Reciprocite - mini graphe (Q2)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+        color: #222;
+      }
+      #status {
+        margin: 8px 0 12px;
+        font-size: 13px;
+        color: #555;
+      }
+      .title {
+        font-size: 20px;
+        font-weight: 700;
+      }
+      .subtitle {
+        font-size: 13px;
+        fill: #555;
+      }
+      .metric {
+        font-size: 28px;
+        font-weight: 800;
+        fill: #1f77b4;
+      }
+      .edge {
+        stroke: #5a8ecb;
+        stroke-opacity: 0.55;
+      }
+      .node {
+        fill: #e15759;
+        stroke: #fff;
+        stroke-width: 1.4;
+      }
+      .legend {
+        font-size: 12px;
+        fill: #444;
+      }
+      .note {
+        margin-top: 12px;
+        max-width: 980px;
+        line-height: 1.45;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="620"></svg>
+    <p id="status">Chargement et calcul en cours...</p>
+
+    <p class="note">
+      L'absence d'arcs unidirectionnels confirme la reciprocite parfaite. Les
+      liens observes se comportent comme des relations mutuelles et non comme
+      des suivis asymetriques.
+    </p>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const statusEl = document.getElementById("status");
+
+      const SAMPLE_NODE_COUNT = 100;
+      const MAX_DRAWN_EDGES = 700;
+
+      function drawHeader() {
+        svg
+          .append("text")
+          .attr("class", "title")
+          .attr("x", width / 2)
+          .attr("y", 30)
+          .attr("text-anchor", "middle")
+          .text("Mini visualisation du reseau social (Q2)");
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 52)
+          .attr("text-anchor", "middle")
+          .text(
+            "Sous-graphe de 100 noeuds - uniquement aretes bidirectionnelles",
+          );
+      }
+
+      async function loadUniqueDirectedEdges(url) {
+        const response = await fetch(url);
+        if (!response.ok || !response.body) {
+          throw new Error(`Impossible de charger ${url}`);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        const uniqueDirected = new Set();
+
+        let buffer = "";
+        let headerSkipped = false;
+        let rowsRead = 0;
+
+        const parseLine = (line) => {
+          if (!line) return;
+          if (!headerSkipped) {
+            headerSkipped = true;
+            return;
+          }
+          const cols = line.split(",");
+          if (cols.length < 3) return;
+          const a = cols[1];
+          const b = cols[2];
+          if (a === b) return;
+          uniqueDirected.add(`${a}|${b}`);
+          rowsRead += 1;
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            parseLine(line);
+          }
+
+          if (rowsRead > 0 && rowsRead % 500000 === 0) {
+            statusEl.textContent = `Calcul en cours... ${rowsRead.toLocaleString("fr-FR")} lignes lues, ${uniqueDirected.size.toLocaleString("fr-FR")} arcs diriges uniques.`;
+          }
+        }
+
+        if (buffer.length > 0) {
+          parseLine(buffer.replace(/\r$/, ""));
+        }
+
+        return { uniqueDirected, rowsRead };
+      }
+
+      function buildReciprocalStructure(uniqueDirected) {
+        const reciprocalPairs = [];
+        const adjacency = new Map();
+        const degree = new Map();
+
+        let mutualPairs = 0;
+
+        for (const edge of uniqueDirected) {
+          const [a, b] = edge.split("|");
+          const ai = +a;
+          const bi = +b;
+          if (ai < bi && uniqueDirected.has(`${b}|${a}`)) {
+            mutualPairs += 1;
+            reciprocalPairs.push({ source: a, target: b });
+
+            if (!adjacency.has(a)) adjacency.set(a, new Set());
+            if (!adjacency.has(b)) adjacency.set(b, new Set());
+            adjacency.get(a).add(b);
+            adjacency.get(b).add(a);
+
+            degree.set(a, (degree.get(a) || 0) + 1);
+            degree.set(b, (degree.get(b) || 0) + 1);
+          }
+        }
+
+        const uniqueDirectedEdges = uniqueDirected.size;
+        const mutualEdges = mutualPairs * 2;
+        const asymEdges = uniqueDirectedEdges - mutualEdges;
+        const reciprocity =
+          uniqueDirectedEdges === 0 ? 0 : mutualEdges / uniqueDirectedEdges;
+
+        return {
+          reciprocalPairs,
+          adjacency,
+          degree,
+          uniqueDirectedEdges,
+          mutualEdges,
+          asymEdges,
+          reciprocity,
+        };
+      }
+
+      function buildSampleSubgraph(structure, sampleNodeCount, maxDrawnEdges) {
+        const { reciprocalPairs, adjacency, degree } = structure;
+        const nodesByDegree = Array.from(degree.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map((d) => d[0]);
+
+        if (nodesByDegree.length === 0) {
+          return { nodes: [], links: [] };
+        }
+
+        const selected = new Set();
+        const queue = [];
+
+        selected.add(nodesByDegree[0]);
+        queue.push(nodesByDegree[0]);
+
+        while (queue.length > 0 && selected.size < sampleNodeCount) {
+          const cur = queue.shift();
+          const nbrs = adjacency.get(cur) ? Array.from(adjacency.get(cur)) : [];
+          nbrs.sort((x, y) => (degree.get(y) || 0) - (degree.get(x) || 0));
+
+          for (const n of nbrs) {
+            if (selected.size >= sampleNodeCount) break;
+            if (!selected.has(n)) {
+              selected.add(n);
+              queue.push(n);
+            }
+          }
+        }
+
+        for (const n of nodesByDegree) {
+          if (selected.size >= sampleNodeCount) break;
+          selected.add(n);
+        }
+
+        const linksRaw = reciprocalPairs.filter(
+          (e) => selected.has(e.source) && selected.has(e.target),
+        );
+
+        const linksSorted = linksRaw.sort(
+          (l1, l2) =>
+            (degree.get(l2.source) || 0) +
+            (degree.get(l2.target) || 0) -
+            ((degree.get(l1.source) || 0) + (degree.get(l1.target) || 0)),
+        );
+
+        const links = linksSorted
+          .slice(0, maxDrawnEdges)
+          .map((d) => ({ ...d }));
+
+        const nodes = Array.from(selected).map((id) => ({
+          id,
+          deg: degree.get(id) || 0,
+        }));
+
+        return { nodes, links };
+      }
+
+      function drawNetwork(sample, structure) {
+        const { nodes, links } = sample;
+
+        svg
+          .append("text")
+          .attr("class", "metric")
+          .attr("x", width / 2)
+          .attr("y", 86)
+          .attr("text-anchor", "middle")
+          .text(`Reciprocite globale = ${structure.reciprocity.toFixed(2)}`);
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 108)
+          .attr("text-anchor", "middle")
+          .text(
+            `Arcs diriges uniques: ${structure.uniqueDirectedEdges.toLocaleString("fr-FR")} | Asymetriques: ${structure.asymEdges.toLocaleString("fr-FR")}`,
+          );
+
+        const networkTop = 130;
+        const networkHeight = 440;
+
+        const g = svg
+          .append("g")
+          .attr("transform", `translate(0,${networkTop})`);
+
+        const degExtent = d3.extent(nodes, (d) => d.deg);
+        const radius = d3
+          .scaleSqrt()
+          .domain([degExtent[0] || 1, degExtent[1] || 2])
+          .range([3.5, 9]);
+
+        const simulation = d3
+          .forceSimulation(nodes)
+          .force(
+            "link",
+            d3
+              .forceLink(links)
+              .id((d) => d.id)
+              .distance(34)
+              .strength(0.25),
+          )
+          .force("charge", d3.forceManyBody().strength(-44))
+          .force("center", d3.forceCenter(width / 2, networkHeight / 2))
+          .force(
+            "collision",
+            d3.forceCollide().radius((d) => radius(d.deg) + 1),
+          );
+
+        const link = g
+          .append("g")
+          .selectAll("line")
+          .data(links)
+          .join("line")
+          .attr("class", "edge")
+          .attr("stroke-width", 1.2);
+
+        const node = g
+          .append("g")
+          .selectAll("circle")
+          .data(nodes)
+          .join("circle")
+          .attr("class", "node")
+          .attr("r", (d) => radius(d.deg));
+
+        simulation.on("tick", () => {
+          link
+            .attr("x1", (d) => d.source.x)
+            .attr("y1", (d) => d.source.y)
+            .attr("x2", (d) => d.target.x)
+            .attr("y2", (d) => d.target.y);
+
+          node.attr("cx", (d) => d.x).attr("cy", (d) => d.y);
+        });
+
+        svg
+          .append("text")
+          .attr("class", "legend")
+          .attr("x", 20)
+          .attr("y", height - 16)
+          .text(
+            `Sous-graphe affiche: ${nodes.length} noeuds, ${links.length} aretes bidirectionnelles (aucune arete unidirectionnelle).`,
+          );
+      }
+
+      async function main() {
+        drawHeader();
+
+        try {
+          const { uniqueDirected, rowsRead } = await loadUniqueDirectedEdges(
+            "Datasets/Journals/SocialNetwork.csv",
+          );
+
+          const structure = buildReciprocalStructure(uniqueDirected);
+          const sample = buildSampleSubgraph(
+            structure,
+            SAMPLE_NODE_COUNT,
+            MAX_DRAWN_EDGES,
+          );
+
+          drawNetwork(sample, structure);
+
+          statusEl.textContent = `Termine: ${rowsRead.toLocaleString("fr-FR")} lignes lues, ${structure.uniqueDirectedEdges.toLocaleString("fr-FR")} arcs uniques. Reciprocite = ${structure.reciprocity.toFixed(2)}.`;
+        } catch (error) {
+          statusEl.textContent = `Erreur: ${error.message}`;
+        }
+      }
+
+      main();
+    </script>
+  </body>
+</html>

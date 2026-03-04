@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Interest Groups (MC1)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+      }
+      .bar {
+        fill: #59a14f;
+      }
+      .bar:hover {
+        fill: #3f7f38;
+      }
+      .title {
+        font-size: 18px;
+        font-weight: 700;
+      }
+      .axis-label {
+        font-size: 13px;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="560"></svg>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const margin = { top: 70, right: 30, bottom: 80, left: 90 };
+      const innerW = width - margin.left - margin.right;
+      const innerH = height - margin.top - margin.bottom;
+
+      const g = svg
+        .append("g")
+        .attr("transform", `translate(${margin.left},${margin.top})`);
+
+      d3.csv("Datasets/Attributes/Participants.csv", d3.autoType).then(
+        (data) => {
+          const total = data.length;
+
+          const order = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
+          const countsMap = d3.rollup(
+            data,
+            (v) => v.length,
+            (d) => String(d.interestGroup).toUpperCase(),
+          );
+
+          const counts = order.map((group) => {
+            const count = countsMap.get(group) || 0;
+            return { group, count, pct: (100 * count) / total };
+          });
+
+          const x = d3
+            .scaleBand()
+            .domain(counts.map((d) => d.group))
+            .range([0, innerW])
+            .padding(0.2);
+
+          const y = d3
+            .scaleLinear()
+            .domain([0, d3.max(counts, (d) => d.count)])
+            .nice()
+            .range([innerH, 0]);
+
+          g.append("g")
+            .attr("transform", `translate(0,${innerH})`)
+            .call(d3.axisBottom(x));
+
+          g.append("g").call(d3.axisLeft(y));
+
+          g.selectAll("rect")
+            .data(counts)
+            .join("rect")
+            .attr("class", "bar")
+            .attr("x", (d) => x(d.group))
+            .attr("y", (d) => y(d.count))
+            .attr("width", x.bandwidth())
+            .attr("height", (d) => innerH - y(d.count));
+
+          g.selectAll(".label")
+            .data(counts)
+            .join("text")
+            .attr("class", "label")
+            .attr("x", (d) => x(d.group) + x.bandwidth() / 2)
+            .attr("y", (d) => y(d.count) - 8)
+            .attr("text-anchor", "middle")
+            .attr("font-size", 11)
+            .text((d) => `${d.pct.toFixed(1)}%`);
+
+          svg
+            .append("text")
+            .attr("class", "title")
+            .attr("x", width / 2)
+            .attr("y", 34)
+            .attr("text-anchor", "middle")
+            .text("Répartition des groupes d'intérêt (MC1)");
+
+          svg
+            .append("text")
+            .attr("class", "axis-label")
+            .attr("x", width / 2)
+            .attr("y", height - 22)
+            .attr("text-anchor", "middle")
+            .text("Interest group");
+
+          svg
+            .append("text")
+            .attr("class", "axis-label")
+            .attr("transform", `translate(28,${height / 2}) rotate(-90)`)
+            .attr("text-anchor", "middle")
+            .text("Nombre de participants");
+        },
+      );
+    </script>
+  </body>
+</html>

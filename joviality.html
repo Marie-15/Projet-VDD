@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Joviality (MC1)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+      }
+      .bar {
+        fill: #e15759;
+      }
+      .bar:hover {
+        fill: #b63d3f;
+      }
+      .title {
+        font-size: 18px;
+        font-weight: 700;
+      }
+      .axis-label {
+        font-size: 13px;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="560"></svg>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const margin = { top: 70, right: 30, bottom: 80, left: 90 };
+      const innerW = width - margin.left - margin.right;
+      const innerH = height - margin.top - margin.bottom;
+
+      const g = svg
+        .append("g")
+        .attr("transform", `translate(${margin.left},${margin.top})`);
+
+      d3.csv("Datasets/Attributes/Participants.csv", d3.autoType).then(
+        (data) => {
+          const values = data
+            .map((d) => +d.joviality)
+            .filter((v) => !Number.isNaN(v));
+
+          const x = d3.scaleLinear().domain([0, 1]).range([0, innerW]);
+
+          const histogram = d3
+            .bin()
+            .domain(x.domain())
+            .thresholds(d3.range(0, 1.0001, 0.1)); // bins de 0.1
+
+          const bins = histogram(values);
+
+          const y = d3
+            .scaleLinear()
+            .domain([0, d3.max(bins, (d) => d.length)])
+            .nice()
+            .range([innerH, 0]);
+
+          g.append("g")
+            .attr("transform", `translate(0,${innerH})`)
+            .call(d3.axisBottom(x).tickFormat(d3.format(".1f")));
+
+          g.append("g").call(d3.axisLeft(y));
+
+          g.selectAll("rect")
+            .data(bins)
+            .join("rect")
+            .attr("class", "bar")
+            .attr("x", (d) => x(d.x0) + 1)
+            .attr("y", (d) => y(d.length))
+            .attr("width", (d) => Math.max(0, x(d.x1) - x(d.x0) - 2))
+            .attr("height", (d) => innerH - y(d.length));
+
+          g.selectAll(".label")
+            .data(bins)
+            .join("text")
+            .attr("class", "label")
+            .attr("x", (d) => x(d.x0) + (x(d.x1) - x(d.x0)) / 2)
+            .attr("y", (d) => y(d.length) - 6)
+            .attr("text-anchor", "middle")
+            .attr("font-size", 10)
+            .text((d) => (d.length > 0 ? d.length : ""));
+
+          const mean = d3.mean(values);
+
+          g.append("line")
+            .attr("x1", x(mean))
+            .attr("x2", x(mean))
+            .attr("y1", 0)
+            .attr("y2", innerH)
+            .attr("stroke", "#333")
+            .attr("stroke-dasharray", "5,4")
+            .attr("stroke-width", 1.5);
+
+          g.append("text")
+            .attr("x", x(mean) + 6)
+            .attr("y", 16)
+            .attr("font-size", 12)
+            .text(`moyenne = ${mean.toFixed(3)}`);
+
+          svg
+            .append("text")
+            .attr("class", "title")
+            .attr("x", width / 2)
+            .attr("y", 34)
+            .attr("text-anchor", "middle")
+            .text("Distribution de la variable joviality (MC1)");
+
+          svg
+            .append("text")
+            .attr("class", "axis-label")
+            .attr("x", width / 2)
+            .attr("y", height - 22)
+            .attr("text-anchor", "middle")
+            .text("Valeur de joviality (0 a 1)");
+
+          svg
+            .append("text")
+            .attr("class", "axis-label")
+            .attr("transform", `translate(28,${height / 2}) rotate(-90)`)
+            .attr("text-anchor", "middle")
+            .text("Nombre de participants");
+        },
+      );
+    </script>
+  </body>
+</html>

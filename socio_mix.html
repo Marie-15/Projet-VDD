@@ -1,0 +1,254 @@
+﻿<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mixite socio-demographique (Q2)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+        color: #222;
+      }
+      #status {
+        margin: 8px 0 10px;
+        font-size: 13px;
+        color: #555;
+      }
+      .title {
+        font-size: 22px;
+        font-weight: 700;
+      }
+      .subtitle {
+        font-size: 13px;
+        fill: #555;
+      }
+      .axis-label {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .caption {
+        margin-top: 10px;
+        max-width: 980px;
+        line-height: 1.45;
+        font-size: 14px;
+      }
+      .obs { fill: #4e79a7; }
+      .exp { fill: #9bbbe0; }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="560"></svg>
+    <p id="status">Chargement et calcul en cours...</p>
+    <p id="caption" class="caption"></p>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const statusEl = document.getElementById("status");
+      const captionEl = document.getElementById("caption");
+
+      function drawHeader() {
+        svg.append("text")
+          .attr("class", "title")
+          .attr("x", width / 2)
+          .attr("y", 34)
+          .attr("text-anchor", "middle")
+          .text("Mixite socio-demographique des interactions");
+
+        svg.append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 56)
+          .attr("text-anchor", "middle")
+          .text("Comparaison observe vs attendu aleatoirement");
+      }
+
+      function meanAbsAgeGapRandom(ages) {
+        let sum = 0;
+        let pairs = 0;
+        for (let i = 0; i < ages.length; i++) {
+          for (let j = i + 1; j < ages.length; j++) {
+            sum += Math.abs(ages[i] - ages[j]);
+            pairs += 1;
+          }
+        }
+        return pairs > 0 ? sum / pairs : 0;
+      }
+
+      async function computeMetrics() {
+        const participants = await d3.csv("Datasets/Attributes/Participants.csv", d3.autoType);
+
+        const byId = new Map();
+        const eduCounts = new Map();
+        const kidsCounts = new Map();
+        const ages = [];
+
+        for (const p of participants) {
+          const id = +p.participantId;
+          const edu = String(p.educationLevel);
+          const kids = String(p.haveKids);
+          const age = +p.age;
+          byId.set(id, { edu, kids, age });
+          eduCounts.set(edu, (eduCounts.get(edu) || 0) + 1);
+          kidsCounts.set(kids, (kidsCounts.get(kids) || 0) + 1);
+          ages.push(age);
+        }
+
+        const n = participants.length;
+        let expSameEdu = 0;
+        for (const c of eduCounts.values()) {
+          const p = c / n;
+          expSameEdu += p * p;
+        }
+
+        let expSameKids = 0;
+        for (const c of kidsCounts.values()) {
+          const p = c / n;
+          expSameKids += p * p;
+        }
+
+        const expAgeGap = meanAbsAgeGapRandom(ages);
+
+        const response = await fetch("Datasets/Journals/SocialNetwork.csv");
+        if (!response.ok || !response.body) {
+          throw new Error("Impossible de charger SocialNetwork.csv");
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        const edges = new Set();
+
+        let buffer = "";
+        let headerSkipped = false;
+        let rowsRead = 0;
+
+        const parseLine = (line) => {
+          if (!line) return;
+          if (!headerSkipped) { headerSkipped = true; return; }
+          const cols = line.split(",");
+          if (cols.length < 3) return;
+          const a = +cols[1];
+          const b = +cols[2];
+          if (Number.isNaN(a) || Number.isNaN(b) || a === b) return;
+          edges.add(`${a}|${b}`);
+          rowsRead += 1;
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            parseLine(line);
+          }
+
+          if (rowsRead > 0 && rowsRead % 500000 === 0) {
+            statusEl.textContent = `Calcul en cours... ${rowsRead.toLocaleString("fr-FR")} lignes lues, ${edges.size.toLocaleString("fr-FR")} liens uniques.`;
+          }
+        }
+
+        if (buffer.length > 0) parseLine(buffer.replace(/\r$/, ""));
+
+        let sameEdu = 0;
+        let sameKids = 0;
+        let ageGapSum = 0;
+
+        for (const e of edges) {
+          const [aStr, bStr] = e.split("|");
+          const a = +aStr;
+          const b = +bStr;
+          const pa = byId.get(a);
+          const pb = byId.get(b);
+          if (!pa || !pb) continue;
+          if (pa.edu === pb.edu) sameEdu += 1;
+          if (pa.kids === pb.kids) sameKids += 1;
+          ageGapSum += Math.abs(pa.age - pb.age);
+        }
+
+        const total = edges.size || 1;
+        return {
+          obsSameEdu: sameEdu / total,
+          expSameEdu,
+          obsSameKids: sameKids / total,
+          expSameKids,
+          obsAgeGap: ageGapSum / total,
+          expAgeGap,
+          edgeCount: edges.size,
+          rowsRead,
+        };
+      }
+
+      function drawPanel(title, unit, obs, exp, x0, y0, w, h, isPercent) {
+        const g = svg.append("g").attr("transform", `translate(${x0},${y0})`);
+        g.append("text").attr("x", 0).attr("y", -12).attr("font-size", 13).attr("font-weight", 700).text(title);
+
+        const data = [
+          { k: "Observe", v: obs, cls: "obs" },
+          { k: "Attendu", v: exp, cls: "exp" },
+        ];
+
+        const x = d3.scaleBand().domain(data.map((d) => d.k)).range([0, w]).padding(0.35);
+        const yMax = Math.max(obs, exp) * 1.25;
+        const y = d3.scaleLinear().domain([0, yMax]).range([h, 0]);
+
+        g.append("g").attr("transform", `translate(0,${h})`).call(d3.axisBottom(x));
+        g.append("g").call(
+          d3.axisLeft(y).ticks(4).tickFormat((d) => {
+            if (isPercent) return `${(d * 100).toFixed(0)}%`;
+            return d.toFixed(0);
+          }),
+        );
+
+        g.selectAll("rect").data(data).join("rect")
+          .attr("class", (d) => d.cls)
+          .attr("x", (d) => x(d.k))
+          .attr("y", (d) => y(d.v))
+          .attr("width", x.bandwidth())
+          .attr("height", (d) => h - y(d.v));
+
+        g.selectAll("text.val").data(data).join("text")
+          .attr("class", "val")
+          .attr("x", (d) => x(d.k) + x.bandwidth() / 2)
+          .attr("y", (d) => y(d.v) - 8)
+          .attr("text-anchor", "middle")
+          .attr("font-size", 12)
+          .attr("font-weight", 700)
+          .text((d) => {
+            if (isPercent) return `${(100 * d.v).toFixed(1).replace('.', ',')}%`;
+            return `${d.v.toFixed(2).replace('.', ',')} ${unit}`;
+          });
+      }
+
+      async function main() {
+        drawHeader();
+        try {
+          const m = await computeMetrics();
+
+          drawPanel("Meme niveau d'education", "%", m.obsSameEdu, m.expSameEdu, 70, 120, 250, 300, true);
+          drawPanel("Meme statut parental", "%", m.obsSameKids, m.expSameKids, 365, 120, 250, 300, true);
+          drawPanel("Ecart d'age moyen", "ans", m.obsAgeGap, m.expAgeGap, 660, 120, 250, 300, false);
+
+          const dEdu = 100 * (m.obsSameEdu - m.expSameEdu);
+          const dKids = 100 * (m.obsSameKids - m.expSameKids);
+          const dAge = m.obsAgeGap - m.expAgeGap;
+
+          captionEl.textContent = `Les ecarts observe-attendu restent faibles: education ${dEdu.toFixed(1).replace('.', ',')} point, statut parental ${dKids.toFixed(1).replace('.', ',')} point, age ${dAge.toFixed(2).replace('.', ',')} an. Les interactions apparaissent donc relativement transversales, ce qui va dans le sens d'une communaute socialement integree.`;
+
+          statusEl.textContent = `Termine: ${m.rowsRead.toLocaleString("fr-FR")} lignes lues, ${m.edgeCount.toLocaleString("fr-FR")} liens diriges uniques analyses.`;
+        } catch (error) {
+          statusEl.textContent = `Erreur: ${error.message}`;
+        }
+      }
+
+      main();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,194 @@
+﻿<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Participants absents du reseau social</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+        color: #222;
+      }
+      #status {
+        margin: 8px 0 14px;
+        font-size: 13px;
+        color: #555;
+      }
+      .title {
+        font-size: 22px;
+        font-weight: 700;
+      }
+      .subtitle {
+        font-size: 13px;
+        fill: #555;
+      }
+      .label {
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .caption {
+        margin-top: 12px;
+        font-size: 14px;
+        line-height: 1.4;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="260"></svg>
+    <p id="status">Chargement et calcul en cours...</p>
+    <p id="caption" class="caption"></p>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const statusEl = document.getElementById("status");
+      const captionEl = document.getElementById("caption");
+
+      function drawHeader() {
+        svg
+          .append("text")
+          .attr("class", "title")
+          .attr("x", width / 2)
+          .attr("y", 34)
+          .attr("text-anchor", "middle")
+          .text("Participants absents du reseau social");
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 56)
+          .attr("text-anchor", "middle")
+          .text("Comparaison entre participants actifs et hors-reseau");
+      }
+
+      async function computeCounts() {
+        const participants = await d3.csv("Datasets/Attributes/Participants.csv", d3.autoType);
+        const participantIds = new Set(participants.map((d) => +d.participantId));
+
+        const response = await fetch("Datasets/Journals/SocialNetwork.csv");
+        if (!response.ok || !response.body) {
+          throw new Error("Impossible de charger SocialNetwork.csv");
+        }
+
+        const activeIds = new Set();
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        let buffer = "";
+        let headerSkipped = false;
+        let rowsRead = 0;
+
+        const parseLine = (line) => {
+          if (!line) return;
+          if (!headerSkipped) {
+            headerSkipped = true;
+            return;
+          }
+          const cols = line.split(",");
+          if (cols.length < 3) return;
+          const fromId = +cols[1];
+          const toId = +cols[2];
+          if (!Number.isNaN(fromId)) activeIds.add(fromId);
+          if (!Number.isNaN(toId)) activeIds.add(toId);
+          rowsRead += 1;
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            parseLine(line);
+          }
+        }
+
+        if (buffer.length > 0) {
+          parseLine(buffer.replace(/\r$/, ""));
+        }
+
+        const total = participantIds.size;
+        const active = activeIds.size;
+        const absent = total - active;
+
+        return { total, active, absent, rowsRead };
+      }
+
+      function drawBar({ total, active, absent }) {
+        const activePct = (100 * active) / total;
+        const absentPct = 100 - activePct;
+
+        const x = 90;
+        const y = 110;
+        const w = 800;
+        const h = 48;
+
+        svg
+          .append("rect")
+          .attr("x", x)
+          .attr("y", y)
+          .attr("width", w)
+          .attr("height", h)
+          .attr("fill", "#e9eef4");
+
+        svg
+          .append("rect")
+          .attr("x", x)
+          .attr("y", y)
+          .attr("width", w * (active / total))
+          .attr("height", h)
+          .attr("fill", "#4e79a7");
+
+        svg
+          .append("rect")
+          .attr("x", x + w * (active / total))
+          .attr("y", y)
+          .attr("width", w * (absent / total))
+          .attr("height", h)
+          .attr("fill", "#e15759");
+
+        svg
+          .append("text")
+          .attr("class", "label")
+          .attr("x", x + 10)
+          .attr("y", y + 30)
+          .attr("fill", "white")
+          .text(`${activePct.toFixed(1).replace('.', ',')} % actifs`);
+
+        svg
+          .append("text")
+          .attr("class", "label")
+          .attr("x", x + w - 10)
+          .attr("y", y + 30)
+          .attr("text-anchor", "end")
+          .attr("fill", "white")
+          .text(`${absentPct.toFixed(1).replace('.', ',')} % hors-reseau`);
+
+        captionEl.textContent = `${absent} individus (${absentPct
+          .toFixed(1)
+          .replace('.', ',')} %) n'apparaissent dans aucune composante du graphe.`;
+      }
+
+      async function main() {
+        drawHeader();
+        try {
+          const metrics = await computeCounts();
+          drawBar(metrics);
+          statusEl.textContent = `Termine: ${metrics.rowsRead.toLocaleString("fr-FR")} lignes lues.`;
+        } catch (error) {
+          statusEl.textContent = `Erreur: ${error.message}`;
+        }
+      }
+
+      main();
+    </script>
+  </body>
+</html>

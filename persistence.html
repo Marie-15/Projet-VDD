@@ -1,0 +1,256 @@
+﻿<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Distribution de persistance des liens (Q2)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+        color: #222;
+      }
+      #status {
+        margin: 8px 0 10px;
+        font-size: 13px;
+        color: #555;
+      }
+      .title {
+        font-size: 22px;
+        font-weight: 700;
+      }
+      .subtitle {
+        font-size: 13px;
+        fill: #555;
+      }
+      .axis-label {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .caption {
+        margin-top: 10px;
+        max-width: 980px;
+        line-height: 1.45;
+        font-size: 14px;
+      }
+      .bar {
+        fill: #4e79a7;
+      }
+      .band-short {
+        fill: #f28e2b;
+        opacity: 0.14;
+      }
+      .band-mid {
+        fill: #59a14f;
+        opacity: 0.1;
+      }
+      .band-long {
+        fill: #e15759;
+        opacity: 0.1;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="560"></svg>
+    <p id="status">Chargement et calcul de la persistance en cours...</p>
+    <p id="caption" class="caption"></p>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const statusEl = document.getElementById("status");
+      const captionEl = document.getElementById("caption");
+
+      const margin = { top: 90, right: 30, bottom: 70, left: 90 };
+      const innerW = width - margin.left - margin.right;
+      const innerH = height - margin.top - margin.bottom;
+      const g = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
+
+      function drawHeader() {
+        svg
+          .append("text")
+          .attr("class", "title")
+          .attr("x", width / 2)
+          .attr("y", 34)
+          .attr("text-anchor", "middle")
+          .text("Distribution de persistance des liens");
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 56)
+          .attr("text-anchor", "middle")
+          .text("X = duree du lien (jours observes), Y = nombre de liens");
+      }
+
+      async function computePersistenceDurations() {
+        const response = await fetch("Datasets/Journals/SocialNetwork.csv");
+        if (!response.ok || !response.body) {
+          throw new Error("Impossible de charger SocialNetwork.csv");
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        const edgeDays = new Map();
+        let buffer = "";
+        let headerSkipped = false;
+        let rowsRead = 0;
+
+        const parseLine = (line) => {
+          if (!line) return;
+          if (!headerSkipped) {
+            headerSkipped = true;
+            return;
+          }
+
+          const cols = line.split(",");
+          if (cols.length < 3) return;
+
+          const day = cols[0];
+          const fromId = cols[1];
+          const toId = cols[2];
+          if (!day || !fromId || !toId || fromId === toId) return;
+
+          const edge = `${fromId}|${toId}`;
+          if (!edgeDays.has(edge)) edgeDays.set(edge, new Set());
+          edgeDays.get(edge).add(day);
+
+          rowsRead += 1;
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            parseLine(line);
+          }
+
+          if (rowsRead > 0 && rowsRead % 500000 === 0) {
+            statusEl.textContent = `Calcul en cours... ${rowsRead.toLocaleString("fr-FR")} lignes lues, ${edgeDays.size.toLocaleString("fr-FR")} liens suivis.`;
+          }
+        }
+
+        if (buffer.length > 0) {
+          parseLine(buffer.replace(/\r$/, ""));
+        }
+
+        const durations = [];
+        let shortCount = 0;
+        let mediumCount = 0;
+        let longCount = 0;
+
+        for (const daysSet of edgeDays.values()) {
+          const d = daysSet.size;
+          durations.push(d);
+          if (d <= 10) shortCount += 1;
+          else if (d <= 100) mediumCount += 1;
+          else longCount += 1;
+        }
+
+        const total = durations.length;
+        return { durations, shortCount, mediumCount, longCount, total, rowsRead };
+      }
+
+      function drawDistribution(metrics) {
+        const { durations } = metrics;
+        const maxD = d3.max(durations) || 1;
+
+        const x = d3.scaleLinear().domain([1, maxD]).range([0, innerW]);
+
+        // bins de 1 jour pour vraie forme de distribution
+        const bins = d3
+          .bin()
+          .domain([1, maxD])
+          .thresholds(d3.range(1, maxD + 2, 1))(durations);
+
+        const y = d3
+          .scaleLinear()
+          .domain([0, d3.max(bins, (d) => d.length) || 1])
+          .nice()
+          .range([innerH, 0]);
+
+        // zones de categories comme repere seulement
+        g.append("rect").attr("class", "band-short").attr("x", x(1)).attr("y", 0).attr("width", x(11) - x(1)).attr("height", innerH);
+        g.append("rect").attr("class", "band-mid").attr("x", x(11)).attr("y", 0).attr("width", x(101) - x(11)).attr("height", innerH);
+        g.append("rect").attr("class", "band-long").attr("x", x(101)).attr("y", 0).attr("width", x(maxD + 1) - x(101)).attr("height", innerH);
+
+        g.append("g")
+          .attr("transform", `translate(0,${innerH})`)
+          .call(d3.axisBottom(x).ticks(12).tickFormat(d3.format("d")));
+
+        g.append("g").call(d3.axisLeft(y));
+
+        g.selectAll("rect.bar")
+          .data(bins)
+          .join("rect")
+          .attr("class", "bar")
+          .attr("x", (d) => x(d.x0) + 0.5)
+          .attr("y", (d) => y(d.length))
+          .attr("width", (d) => Math.max(0.2, x(d.x1) - x(d.x0) - 0.8))
+          .attr("height", (d) => innerH - y(d.length));
+
+        g.append("line").attr("x1", x(10)).attr("x2", x(10)).attr("y1", 0).attr("y2", innerH).attr("stroke", "#c96f1f").attr("stroke-width", 1.2).attr("stroke-dasharray", "4,4");
+        g.append("line").attr("x1", x(100)).attr("x2", x(100)).attr("y1", 0).attr("y2", innerH).attr("stroke", "#b33b3c").attr("stroke-width", 1.2).attr("stroke-dasharray", "4,4");
+
+        g.append("text").attr("x", x(3)).attr("y", 16).attr("font-size", 11).attr("fill", "#a35c18").text("<=10 jours");
+        g.append("text").attr("x", x(34)).attr("y", 16).attr("font-size", 11).attr("fill", "#3d7b46").text("11-100 jours");
+        g.append("text").attr("x", x(112)).attr("y", 16).attr("font-size", 11).attr("fill", "#a43a3b").text(">100 jours");
+
+        svg
+          .append("text")
+          .attr("class", "axis-label")
+          .attr("x", width / 2)
+          .attr("y", height - 18)
+          .attr("text-anchor", "middle")
+          .text("Duree du lien (jours observes)");
+
+        svg
+          .append("text")
+          .attr("class", "axis-label")
+          .attr("transform", `translate(26,${height / 2}) rotate(-90)`)
+          .attr("text-anchor", "middle")
+          .text("Nombre de liens");
+      }
+
+      function fillCaption(metrics) {
+        const { shortCount, mediumCount, longCount, total } = metrics;
+        const shortPct = (100 * shortCount) / total;
+        const mediumPct = (100 * mediumCount) / total;
+        const longPct = 100 - shortPct - mediumPct;
+
+        captionEl.textContent = `La distribution complete montre la forme reelle des durees (et pas seulement 3 classes). En synthese, ${mediumPct
+          .toFixed(1)
+          .replace('.', ',')} % des relations persistent entre 11 et 100 jours, ${longPct
+          .toFixed(1)
+          .replace('.', ',')} % au-dela de 100 jours, et ${shortPct
+          .toFixed(1)
+          .replace('.', ',')} % durent 10 jours ou moins. Les liens sont donc majoritairement durables.`;
+      }
+
+      async function main() {
+        drawHeader();
+        try {
+          const metrics = await computePersistenceDurations();
+          drawDistribution(metrics);
+          fillCaption(metrics);
+          statusEl.textContent = `Termine: ${metrics.rowsRead.toLocaleString("fr-FR")} lignes lues, ${metrics.total.toLocaleString("fr-FR")} liens diriges uniques analyses.`;
+        } catch (error) {
+          statusEl.textContent = `Erreur: ${error.message}`;
+        }
+      }
+
+      main();
+    </script>
+  </body>
+</html>

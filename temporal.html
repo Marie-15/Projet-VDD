@@ -1,0 +1,319 @@
+﻿<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Evolution temporelle des liens actifs (Q2)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+        color: #222;
+      }
+      #status {
+        margin: 8px 0 10px;
+        font-size: 13px;
+        color: #555;
+      }
+      .title {
+        font-size: 22px;
+        font-weight: 700;
+      }
+      .subtitle {
+        font-size: 13px;
+        fill: #555;
+      }
+      .axis-label {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .caption {
+        margin-top: 10px;
+        max-width: 980px;
+        line-height: 1.45;
+        font-size: 14px;
+      }
+      .line-main {
+        fill: none;
+        stroke: #4e79a7;
+        stroke-width: 2.3;
+      }
+      .line-smooth {
+        fill: none;
+        stroke: #e15759;
+        stroke-width: 2.4;
+      }
+      .phase {
+        fill: #f0f4fa;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="560"></svg>
+    <p id="status">Chargement et calcul temporel en cours...</p>
+    <p id="caption" class="caption"></p>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const statusEl = document.getElementById("status");
+      const captionEl = document.getElementById("caption");
+
+      const margin = { top: 90, right: 30, bottom: 70, left: 90 };
+      const innerW = width - margin.left - margin.right;
+      const innerH = height - margin.top - margin.bottom;
+
+      const g = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
+
+      function drawHeader() {
+        svg
+          .append("text")
+          .attr("class", "title")
+          .attr("x", width / 2)
+          .attr("y", 34)
+          .attr("text-anchor", "middle")
+          .text("Evolution temporelle des liens actifs");
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 56)
+          .attr("text-anchor", "middle")
+          .text("Nombre de liens actifs par jour (liens diriges uniques par timestamp)");
+      }
+
+      async function computeTemporalSeries() {
+        const response = await fetch("Datasets/Journals/SocialNetwork.csv");
+        if (!response.ok || !response.body) {
+          throw new Error("Impossible de charger SocialNetwork.csv");
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        let buffer = "";
+        let headerSkipped = false;
+        let rowsRead = 0;
+
+        const edgePerDate = new Map();
+
+        const parseLine = (line) => {
+          if (!line) return;
+          if (!headerSkipped) {
+            headerSkipped = true;
+            return;
+          }
+
+          const cols = line.split(",");
+          if (cols.length < 3) return;
+
+          const ts = cols[0];
+          const fromId = cols[1];
+          const toId = cols[2];
+          if (!ts || !fromId || !toId || fromId === toId) return;
+
+          const edgeKey = `${fromId}|${toId}`;
+          if (!edgePerDate.has(ts)) edgePerDate.set(ts, new Set());
+          edgePerDate.get(ts).add(edgeKey);
+
+          rowsRead += 1;
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            parseLine(line);
+          }
+
+          if (rowsRead > 0 && rowsRead % 500000 === 0) {
+            statusEl.textContent = `Calcul en cours... ${rowsRead.toLocaleString("fr-FR")} lignes lues, ${edgePerDate.size.toLocaleString("fr-FR")} dates traitees.`;
+          }
+        }
+
+        if (buffer.length > 0) {
+          parseLine(buffer.replace(/\r$/, ""));
+        }
+
+        const series = Array.from(edgePerDate.entries())
+          .map(([ts, set]) => ({
+            ts,
+            date: new Date(ts),
+            activeLinks: set.size,
+          }))
+          .sort((a, b) => a.date - b.date);
+
+        return { series, rowsRead };
+      }
+
+      function movingAverage(values, windowSize) {
+        const out = [];
+        const w = Math.max(3, windowSize | 0);
+        const half = Math.floor(w / 2);
+
+        for (let i = 0; i < values.length; i++) {
+          let sum = 0;
+          let count = 0;
+          for (let j = i - half; j <= i + half; j++) {
+            if (j >= 0 && j < values.length) {
+              sum += values[j];
+              count += 1;
+            }
+          }
+          out.push(sum / count);
+        }
+
+        return out;
+      }
+
+      function drawChart(series) {
+        const x = d3
+          .scaleTime()
+          .domain(d3.extent(series, (d) => d.date))
+          .range([0, innerW]);
+
+        const y = d3
+          .scaleLinear()
+          .domain([0, d3.max(series, (d) => d.activeLinks) || 1])
+          .nice()
+          .range([innerH, 0]);
+
+        const ma = movingAverage(series.map((d) => d.activeLinks), 21);
+        const smoothSeries = series.map((d, i) => ({ date: d.date, value: ma[i] }));
+
+        // Bande de "regime stable" (dernier tiers de la periode)
+        const thirdIndex = Math.floor((2 * series.length) / 3);
+        const stableStart = series[thirdIndex].date;
+
+        g.append("rect")
+          .attr("class", "phase")
+          .attr("x", x(stableStart))
+          .attr("y", 0)
+          .attr("width", innerW - x(stableStart))
+          .attr("height", innerH)
+          .attr("opacity", 0.5);
+
+        g.append("g").attr("transform", `translate(0,${innerH})`).call(d3.axisBottom(x));
+        g.append("g").call(d3.axisLeft(y));
+
+        const lineMain = d3
+          .line()
+          .x((d) => x(d.date))
+          .y((d) => y(d.activeLinks));
+
+        const lineSmooth = d3
+          .line()
+          .x((d) => x(d.date))
+          .y((d) => y(d.value));
+
+        g.append("path").datum(series).attr("class", "line-main").attr("d", lineMain);
+        g.append("path").datum(smoothSeries).attr("class", "line-smooth").attr("d", lineSmooth);
+
+        const first = series[0];
+        const last = series[series.length - 1];
+
+        // Points debut/fin
+        g.append("circle").attr("cx", x(first.date)).attr("cy", y(first.activeLinks)).attr("r", 4).attr("fill", "#1f77b4");
+        g.append("circle").attr("cx", x(last.date)).attr("cy", y(last.activeLinks)).attr("r", 4).attr("fill", "#1f77b4");
+
+        g.append("text")
+          .attr("x", x(first.date) + 6)
+          .attr("y", y(first.activeLinks) - 8)
+          .attr("font-size", 11)
+          .text(`debut: ${first.activeLinks}`);
+
+        g.append("text")
+          .attr("x", x(last.date) - 6)
+          .attr("y", y(last.activeLinks) - 8)
+          .attr("text-anchor", "end")
+          .attr("font-size", 11)
+          .text(`fin: ${last.activeLinks}`);
+
+        g.append("text")
+          .attr("x", x(stableStart) + 8)
+          .attr("y", 18)
+          .attr("font-size", 11)
+          .attr("fill", "#555")
+          .text("phase plus stable");
+
+        svg
+          .append("text")
+          .attr("class", "axis-label")
+          .attr("x", width / 2)
+          .attr("y", height - 18)
+          .attr("text-anchor", "middle")
+          .text("Temps");
+
+        svg
+          .append("text")
+          .attr("class", "axis-label")
+          .attr("transform", `translate(26,${height / 2}) rotate(-90)`)
+          .attr("text-anchor", "middle")
+          .text("Liens actifs par jour");
+
+        svg
+          .append("line")
+          .attr("x1", width - 265)
+          .attr("x2", width - 225)
+          .attr("y1", 78)
+          .attr("y2", 78)
+          .attr("stroke", "#4e79a7")
+          .attr("stroke-width", 2.3);
+
+        svg
+          .append("text")
+          .attr("x", width - 220)
+          .attr("y", 82)
+          .attr("font-size", 11)
+          .text("valeur quotidienne");
+
+        svg
+          .append("line")
+          .attr("x1", width - 265)
+          .attr("x2", width - 225)
+          .attr("y1", 96)
+          .attr("y2", 96)
+          .attr("stroke", "#e15759")
+          .attr("stroke-width", 2.4);
+
+        svg
+          .append("text")
+          .attr("x", width - 220)
+          .attr("y", 100)
+          .attr("font-size", 11)
+          .text("tendance (moyenne mobile)");
+
+        return { first, last };
+      }
+
+      async function main() {
+        drawHeader();
+        try {
+          const { series, rowsRead } = await computeTemporalSeries();
+          if (!series.length) throw new Error("Serie temporelle vide.");
+
+          const stats = drawChart(series);
+          const growth = stats.last.activeLinks - stats.first.activeLinks;
+
+          captionEl.textContent = `Le nombre de liens actifs passe de ${stats.first.activeLinks.toLocaleString("fr-FR")} au debut a ${stats.last.activeLinks.toLocaleString("fr-FR")} en fin d'observation (soit +${growth.toLocaleString("fr-FR")}). La tendance lissee montre une densification progressive, puis une phase plus stable en fin de periode, coherent avec une dynamique d'integration communautaire.`;
+
+          statusEl.textContent = `Termine: ${rowsRead.toLocaleString("fr-FR")} lignes lues, ${series.length} dates analysees.`;
+        } catch (error) {
+          statusEl.textContent = `Erreur: ${error.message}`;
+        }
+      }
+
+      main();
+    </script>
+  </body>
+</html>

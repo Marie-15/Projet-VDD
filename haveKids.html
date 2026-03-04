@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Présence d'enfants (MC1)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+      }
+      .bar-true {
+        fill: #4e79a7;
+      }
+      .bar-false {
+        fill: #f28e2b;
+      }
+      .title {
+        font-size: 18px;
+        font-weight: 700;
+      }
+      .axis-label {
+        font-size: 13px;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="900" height="520"></svg>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const margin = { top: 60, right: 30, bottom: 70, left: 80 };
+      const innerW = width - margin.left - margin.right;
+      const innerH = height - margin.top - margin.bottom;
+
+      const g = svg
+        .append("g")
+        .attr("transform", `translate(${margin.left},${margin.top})`);
+
+      d3.csv("Datasets/Attributes/Participants.csv", d3.autoType).then(
+        (data) => {
+          const total = data.length;
+
+          const countsMap = d3.rollup(
+            data,
+            (v) => v.length,
+            (d) => String(d.haveKids).toUpperCase(),
+          );
+
+          const counts = ["TRUE", "FALSE"].map((k) => {
+            const count = countsMap.get(k) || 0;
+            return { label: k, count, pct: (100 * count) / total };
+          });
+
+          const x = d3
+            .scaleBand()
+            .domain(counts.map((d) => d.label))
+            .range([0, innerW])
+            .padding(0.3);
+
+          const y = d3
+            .scaleLinear()
+            .domain([0, d3.max(counts, (d) => d.count)])
+            .nice()
+            .range([innerH, 0]);
+
+          g.append("g")
+            .attr("transform", `translate(0,${innerH})`)
+            .call(d3.axisBottom(x));
+
+          g.append("g").call(d3.axisLeft(y));
+
+          g.selectAll("rect")
+            .data(counts)
+            .join("rect")
+            .attr("x", (d) => x(d.label))
+            .attr("y", (d) => y(d.count))
+            .attr("width", x.bandwidth())
+            .attr("height", (d) => innerH - y(d.count))
+            .attr("class", (d) =>
+              d.label === "TRUE" ? "bar-true" : "bar-false",
+            );
+
+          g.selectAll(".label")
+            .data(counts)
+            .join("text")
+            .attr("x", (d) => x(d.label) + x.bandwidth() / 2)
+            .attr("y", (d) => y(d.count) - 8)
+            .attr("text-anchor", "middle")
+            .attr("font-size", 12)
+            .text((d) => `${d.count} (${d.pct.toFixed(2)}%)`);
+
+          svg
+            .append("text")
+            .attr("class", "title")
+            .attr("x", width / 2)
+            .attr("y", 30)
+            .attr("text-anchor", "middle")
+            .text("Participants avec enfants (haveKids) - MC1");
+
+          svg
+            .append("text")
+            .attr("class", "axis-label")
+            .attr("x", width / 2)
+            .attr("y", height - 20)
+            .attr("text-anchor", "middle")
+            .text("Valeur de haveKids");
+
+          svg
+            .append("text")
+            .attr("class", "axis-label")
+            .attr("transform", `translate(25,${height / 2}) rotate(-90)`)
+            .attr("text-anchor", "middle")
+            .text("Nombre de participants");
+        },
+      );
+    </script>
+  </body>
+</html>

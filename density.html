@@ -1,0 +1,257 @@
+﻿<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Distribution des degres (Q2)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+        color: #222;
+      }
+      #status {
+        margin: 8px 0 10px;
+        font-size: 13px;
+        color: #555;
+      }
+      .title {
+        font-size: 22px;
+        font-weight: 700;
+      }
+      .subtitle {
+        font-size: 13px;
+        fill: #555;
+      }
+      .bar {
+        fill: #4e79a7;
+      }
+      .bar:hover {
+        fill: #2f5f94;
+      }
+      .axis-label {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .caption {
+        margin-top: 10px;
+        max-width: 980px;
+        line-height: 1.45;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="560"></svg>
+    <p id="status">Chargement et calcul des degres en cours...</p>
+    <p id="caption" class="caption"></p>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const statusEl = document.getElementById("status");
+      const captionEl = document.getElementById("caption");
+
+      const margin = { top: 80, right: 30, bottom: 75, left: 80 };
+      const innerW = width - margin.left - margin.right;
+      const innerH = height - margin.top - margin.bottom;
+
+      const g = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
+
+      function drawHeader() {
+        svg
+          .append("text")
+          .attr("class", "title")
+          .attr("x", width / 2)
+          .attr("y", 34)
+          .attr("text-anchor", "middle")
+          .text("Distribution des degres du reseau social");
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 56)
+          .attr("text-anchor", "middle")
+          .text("Degre non oriente par individu (liens uniques A-B)");
+      }
+
+      async function computeDegrees() {
+        const participants = await d3.csv("Datasets/Attributes/Participants.csv", d3.autoType);
+        const allIds = participants.map((d) => +d.participantId);
+
+        const degree = new Map();
+        const undirectedEdges = new Set();
+
+        const response = await fetch("Datasets/Journals/SocialNetwork.csv");
+        if (!response.ok || !response.body) {
+          throw new Error("Impossible de charger SocialNetwork.csv");
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        let buffer = "";
+        let headerSkipped = false;
+        let rowsRead = 0;
+
+        const parseLine = (line) => {
+          if (!line) return;
+          if (!headerSkipped) {
+            headerSkipped = true;
+            return;
+          }
+
+          const cols = line.split(",");
+          if (cols.length < 3) return;
+
+          const a = +cols[1];
+          const b = +cols[2];
+          if (Number.isNaN(a) || Number.isNaN(b) || a === b) return;
+
+          const x = Math.min(a, b);
+          const y = Math.max(a, b);
+          const key = `${x}|${y}`;
+
+          if (!undirectedEdges.has(key)) {
+            undirectedEdges.add(key);
+            degree.set(x, (degree.get(x) || 0) + 1);
+            degree.set(y, (degree.get(y) || 0) + 1);
+          }
+
+          rowsRead += 1;
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            parseLine(line);
+          }
+
+          if (rowsRead > 0 && rowsRead % 500000 === 0) {
+            statusEl.textContent = `Calcul en cours... ${rowsRead.toLocaleString("fr-FR")} lignes lues, ${undirectedEdges.size.toLocaleString("fr-FR")} liens non orientes uniques.`;
+          }
+        }
+
+        if (buffer.length > 0) {
+          parseLine(buffer.replace(/\r$/, ""));
+        }
+
+        const degreeRows = allIds.map((id) => ({ id, degree: degree.get(id) || 0 }));
+
+        return { degreeRows, uniqueUndirectedEdges: undirectedEdges.size, rowsRead };
+      }
+
+      function drawHistogram(data) {
+        const degrees = data.map((d) => d.degree);
+        const maxDeg = d3.max(degrees) || 1;
+
+        const x = d3.scaleLinear().domain([0, maxDeg]).nice().range([0, innerW]);
+
+        const histogram = d3
+          .bin()
+          .domain(x.domain())
+          .thresholds(Math.min(30, Math.max(10, Math.floor(maxDeg / 8))))(degrees);
+
+        const y = d3
+          .scaleLinear()
+          .domain([0, d3.max(histogram, (d) => d.length) || 1])
+          .nice()
+          .range([innerH, 0]);
+
+        g.append("g")
+          .attr("transform", `translate(0,${innerH})`)
+          .call(d3.axisBottom(x));
+
+        g.append("g").call(d3.axisLeft(y));
+
+        g.selectAll("rect")
+          .data(histogram)
+          .join("rect")
+          .attr("class", "bar")
+          .attr("x", (d) => x(d.x0) + 1)
+          .attr("y", (d) => y(d.length))
+          .attr("width", (d) => Math.max(0, x(d.x1) - x(d.x0) - 2))
+          .attr("height", (d) => innerH - y(d.length));
+
+        const mean = d3.mean(degrees) || 0;
+        g.append("line")
+          .attr("x1", x(mean))
+          .attr("x2", x(mean))
+          .attr("y1", 0)
+          .attr("y2", innerH)
+          .attr("stroke", "#e15759")
+          .attr("stroke-width", 2)
+          .attr("stroke-dasharray", "5,4");
+
+        g.append("text")
+          .attr("x", x(mean) + 6)
+          .attr("y", 15)
+          .attr("font-size", 12)
+          .attr("fill", "#e15759")
+          .text(`moyenne = ${mean.toFixed(1)}`);
+
+        const top5 = [...data].sort((a, b) => b.degree - a.degree).slice(0, 5);
+        const topText = top5.map((d) => `${d.id}:${d.degree}`).join(" | ");
+
+        svg
+          .append("text")
+          .attr("class", "axis-label")
+          .attr("x", width / 2)
+          .attr("y", height - 22)
+          .attr("text-anchor", "middle")
+          .text("Degre non oriente");
+
+        svg
+          .append("text")
+          .attr("class", "axis-label")
+          .attr("transform", `translate(24,${height / 2}) rotate(-90)`)
+          .attr("text-anchor", "middle")
+          .text("Nombre d'individus");
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", margin.left)
+          .attr("y", height - 44)
+          .text(`Top hubs (id:degre): ${topText}`);
+      }
+
+      function fillCaption(degreeRows, uniqueUndirectedEdges) {
+        const degrees = degreeRows.map((d) => d.degree);
+        const max = d3.max(degrees) || 0;
+        const mean = d3.mean(degrees) || 0;
+        const med = d3.median(degrees) || 0;
+        const low = degrees.filter((d) => d <= 50).length;
+
+        captionEl.textContent = `Moyenne = ${mean.toFixed(1).replace(".", ",")}, mediane = ${med
+          .toFixed(0)
+          .replace(".", ",")}, maximum = ${max}. Le pic a gauche correspond aux individus faiblement connectes (dont des degres nuls). Les hubs restent nettement visibles, ce qui soutient un reseau globalement dense favorable a la circulation d'information. Liens non orientes uniques analyses: ${uniqueUndirectedEdges.toLocaleString("fr-FR")}. Individus avec degre <= 50: ${low}.`;
+      }
+
+      async function main() {
+        drawHeader();
+        try {
+          const metrics = await computeDegrees();
+          drawHistogram(metrics.degreeRows);
+          fillCaption(metrics.degreeRows, metrics.uniqueUndirectedEdges);
+          statusEl.textContent = `Termine: ${metrics.rowsRead.toLocaleString("fr-FR")} lignes lues.`;
+        } catch (error) {
+          statusEl.textContent = `Erreur: ${error.message}`;
+        }
+      }
+
+      main();
+    </script>
+  </body>
+</html>

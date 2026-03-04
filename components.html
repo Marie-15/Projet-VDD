@@ -1,0 +1,386 @@
+﻿<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Composantes du reseau social (Q2)</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 24px;
+        background: #fff;
+        color: #222;
+      }
+      #status {
+        margin: 8px 0 12px;
+        font-size: 13px;
+        color: #555;
+      }
+      .title {
+        font-size: 20px;
+        font-weight: 700;
+      }
+      .subtitle {
+        font-size: 13px;
+        fill: #555;
+      }
+      .metric {
+        font-size: 26px;
+        font-weight: 800;
+        fill: #1f77b4;
+      }
+      .axis-label {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .note {
+        margin-top: 12px;
+        max-width: 980px;
+        line-height: 1.45;
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="chart" width="980" height="640"></svg>
+    <p id="status">Chargement et calcul des composantes en cours...</p>
+
+    <p class="note">
+      La structure est dominee par une composante principale, tandis que les autres groupes sont tres reduits
+      (micro-composantes de taille 2 ou 3). Cela indique un espace social commun fortement interconnecte,
+      avec seulement quelques individus en marge.
+    </p>
+
+    <script>
+      const svg = d3.select("#chart");
+      const width = +svg.attr("width");
+      const height = +svg.attr("height");
+      const statusEl = document.getElementById("status");
+
+      function drawHeader() {
+        svg
+          .append("text")
+          .attr("class", "title")
+          .attr("x", width / 2)
+          .attr("y", 30)
+          .attr("text-anchor", "middle")
+          .text("Composantes connectees du reseau social (Q2)");
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 52)
+          .attr("text-anchor", "middle")
+          .text("Calcul automatique depuis SocialNetwork.csv (projection non orientee)");
+      }
+
+      async function readParticipantsCount() {
+        try {
+          const participants = await d3.csv("Datasets/Attributes/Participants.csv");
+          return participants.length;
+        } catch {
+          return null;
+        }
+      }
+
+      async function buildUndirectedAdjacency(url) {
+        const response = await fetch(url);
+        if (!response.ok || !response.body) {
+          throw new Error(`Impossible de charger ${url}`);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        const undirectedEdges = new Set();
+        const adjacency = new Map();
+
+        let buffer = "";
+        let headerSkipped = false;
+        let rowsRead = 0;
+
+        const addNeighbor = (a, b) => {
+          if (!adjacency.has(a)) adjacency.set(a, new Set());
+          adjacency.get(a).add(b);
+        };
+
+        const parseLine = (line) => {
+          if (!line) return;
+          if (!headerSkipped) {
+            headerSkipped = true;
+            return;
+          }
+
+          const cols = line.split(",");
+          if (cols.length < 3) return;
+
+          const fromId = cols[1];
+          const toId = cols[2];
+          if (fromId === toId) return;
+
+          const a = +fromId;
+          const b = +toId;
+          const min = Math.min(a, b);
+          const max = Math.max(a, b);
+          const key = `${min}|${max}`;
+
+          if (!undirectedEdges.has(key)) {
+            undirectedEdges.add(key);
+            addNeighbor(String(min), String(max));
+            addNeighbor(String(max), String(min));
+          }
+
+          rowsRead += 1;
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            parseLine(line);
+          }
+
+          if (rowsRead > 0 && rowsRead % 500000 === 0) {
+            statusEl.textContent = `Calcul en cours... ${rowsRead.toLocaleString("fr-FR")} lignes lues, ${undirectedEdges.size.toLocaleString("fr-FR")} aretes non orientees uniques.`;
+          }
+        }
+
+        if (buffer.length > 0) {
+          parseLine(buffer.replace(/\r$/, ""));
+        }
+
+        return { adjacency, undirectedEdgesCount: undirectedEdges.size, rowsRead };
+      }
+
+      function computeComponentSizes(adjacency) {
+        const visited = new Set();
+        const nodes = Array.from(adjacency.keys());
+        const sizes = [];
+
+        for (const start of nodes) {
+          if (visited.has(start)) continue;
+
+          let size = 0;
+          const queue = [start];
+          visited.add(start);
+
+          while (queue.length > 0) {
+            const cur = queue.shift();
+            size += 1;
+
+            const nbrs = adjacency.get(cur);
+            if (!nbrs) continue;
+
+            for (const n of nbrs) {
+              if (!visited.has(n)) {
+                visited.add(n);
+                queue.push(n);
+              }
+            }
+          }
+
+          sizes.push(size);
+        }
+
+        return sizes.sort((a, b) => b - a);
+      }
+
+      function drawCharts(metrics) {
+        const {
+          componentSizes,
+          nodesInGraph,
+          largest,
+          remainder,
+          microCount,
+          isolatedCount,
+          participantsCount,
+        } = metrics;
+
+        svg
+          .append("text")
+          .attr("class", "metric")
+          .attr("x", width / 2)
+          .attr("y", 90)
+          .attr("text-anchor", "middle")
+          .text(`Composante principale: ${largest} individus`);
+
+        svg
+          .append("text")
+          .attr("class", "subtitle")
+          .attr("x", width / 2)
+          .attr("y", 112)
+          .attr("text-anchor", "middle")
+          .text(
+            `Autres composantes: ${remainder} individus | Micro-composantes (taille 2 ou 3): ${microCount}`,
+          );
+
+        if (participantsCount !== null) {
+          svg
+            .append("text")
+            .attr("class", "subtitle")
+            .attr("x", width / 2)
+            .attr("y", 132)
+            .attr("text-anchor", "middle")
+            .text(
+              `Participants hors reseau social observe: ${isolatedCount} (sur ${participantsCount})`,
+            );
+        }
+
+        // Bande de cohesion (part de la composante principale)
+        const bandX = 90;
+        const bandY = 160;
+        const bandW = 800;
+        const bandH = 36;
+        const mainShare = nodesInGraph === 0 ? 0 : largest / nodesInGraph;
+
+        svg
+          .append("rect")
+          .attr("x", bandX)
+          .attr("y", bandY)
+          .attr("width", bandW)
+          .attr("height", bandH)
+          .attr("fill", "#e9eef4");
+
+        svg
+          .append("rect")
+          .attr("x", bandX)
+          .attr("y", bandY)
+          .attr("width", bandW * mainShare)
+          .attr("height", bandH)
+          .attr("fill", "#1f77b4");
+
+        svg
+          .append("text")
+          .attr("x", bandX + 10)
+          .attr("y", bandY + 23)
+          .attr("font-size", 12)
+          .attr("font-weight", 700)
+          .attr("fill", "white")
+          .text(`Composante principale (${(100 * mainShare).toFixed(1)}%)`);
+
+        svg
+          .append("text")
+          .attr("x", bandX + bandW + 8)
+          .attr("y", bandY + 23)
+          .attr("font-size", 12)
+          .attr("fill", "#444")
+          .text(`reste ${(100 * (1 - mainShare)).toFixed(1)}%`);
+
+        // Bar chart des composantes (echelle log pour rendre visibles les micro-composantes)
+        const topComponents = componentSizes.map((s, i) => ({ rank: i + 1, size: s }));
+        const margin = { top: 230, right: 100, bottom: 52, left: 170 };
+        const innerW = width - margin.left - margin.right;
+        const innerH = 360;
+
+        const g = svg
+          .append("g")
+          .attr("transform", `translate(${margin.left},${margin.top})`);
+
+        const y = d3
+          .scaleBand()
+          .domain(topComponents.map((d) => `C${d.rank}`))
+          .range([0, innerH])
+          .padding(0.22);
+
+        const x = d3
+          .scaleLog()
+          .domain([1, d3.max(topComponents, (d) => d.size)])
+          .range([0, innerW]);
+
+        const ticks = [1, 2, 3, 5, 10, 20, 50, 100, 200, 500, 1000].filter(
+          (t) => t <= d3.max(topComponents, (d) => d.size),
+        );
+
+        g.append("g").call(d3.axisLeft(y));
+
+        g
+          .append("g")
+          .attr("transform", `translate(0,${innerH})`)
+          .call(d3.axisBottom(x).tickValues(ticks).tickFormat(d3.format("d")));
+
+        g.selectAll("rect")
+          .data(topComponents)
+          .join("rect")
+          .attr("x", 0)
+          .attr("y", (d) => y(`C${d.rank}`))
+          .attr("width", (d) => x(Math.max(1, d.size)))
+          .attr("height", y.bandwidth())
+          .attr("fill", (d) => (d.rank === 1 ? "#1f77b4" : "#9bbbe0"));
+
+        g.selectAll(".value")
+          .data(topComponents)
+          .join("text")
+          .attr("class", "value")
+          .attr("x", (d) => x(Math.max(1, d.size)) + 6)
+          .attr("y", (d) => y(`C${d.rank}`) + y.bandwidth() / 2 + 4)
+          .attr("font-size", 11)
+          .text((d) => d.size);
+
+        svg
+          .append("text")
+          .attr("class", "axis-label")
+          .attr("x", margin.left + innerW / 2)
+          .attr("y", height - 10)
+          .attr("text-anchor", "middle")
+          .text("Taille des composantes (echelle logarithmique)");
+
+        svg
+          .append("text")
+          .attr("class", "axis-label")
+          .attr("x", 18)
+          .attr("y", margin.top + innerH / 2)
+          .attr("transform", `rotate(-90,18,${margin.top + innerH / 2})`)
+          .attr("text-anchor", "middle")
+          .text("Composantes (classement par taille)");
+      }
+
+      async function main() {
+        drawHeader();
+
+        try {
+          const [participantsCount, graphData] = await Promise.all([
+            readParticipantsCount(),
+            buildUndirectedAdjacency("Datasets/Journals/SocialNetwork.csv"),
+          ]);
+
+          const componentSizes = computeComponentSizes(graphData.adjacency);
+          const nodesInGraph = Array.from(graphData.adjacency.keys()).length;
+          const largest = componentSizes[0] || 0;
+          const remainder = nodesInGraph - largest;
+          const microCount = componentSizes.filter((s) => s <= 3).length;
+
+          const isolatedCount =
+            participantsCount === null ? null : Math.max(0, participantsCount - nodesInGraph);
+
+          drawCharts({
+            componentSizes,
+            nodesInGraph,
+            largest,
+            remainder,
+            microCount,
+            isolatedCount,
+            participantsCount,
+          });
+
+          const isoText =
+            isolatedCount === null
+              ? ""
+              : `, ${isolatedCount.toLocaleString("fr-FR")} participants hors reseau observe`;
+
+          statusEl.textContent = `Termine: ${graphData.rowsRead.toLocaleString("fr-FR")} lignes lues, ${graphData.undirectedEdgesCount.toLocaleString("fr-FR")} aretes uniques, ${componentSizes.length} composantes${isoText}.`;
+        } catch (error) {
+          statusEl.textContent = `Erreur: ${error.message}`;
+        }
+      }
+
+      main();
+    </script>
+  </body>
+</html>
